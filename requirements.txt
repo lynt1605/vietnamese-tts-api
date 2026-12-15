@@ -1,0 +1,5 @@
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+edge-tts==7.4.2
+redis==8.2.0
+pydantic-settings==2.16.4

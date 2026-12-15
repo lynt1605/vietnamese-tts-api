@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chuyển văn bản thành giọng nói</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d232b; --muted:#667085; --line:#d9dee5; --accent:#2457d6; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1d2128; --text:#e8ebef; --muted:#98a2b3; --line:#323844; --accent:#6d93ff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:760px; margin:32px auto; padding:0 16px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+  label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
+  textarea, select { width:100%; font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:8px; padding:10px; }
+  textarea { min-height:200px; resize:vertical; }
+  .count { color:var(--muted); font-size:13px; text-align:right; margin-top:4px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:16px; margin-top:16px; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .val { color:var(--muted); font-weight:400; }
+  button { margin-top:20px; width:100%; padding:12px; font:inherit; font-weight:600; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  #status { margin-top:16px; color:var(--muted); min-height:1.5em; }
+  #status.err { color:#d92d20; }
+  progress { width:100%; height:8px; display:none; }
+  audio { width:100%; margin-top:12px; display:none; }
+  a.dl { display:none; margin-top:8px; color:var(--accent); }
+  footer { color:var(--muted); font-size:13px; margin-top:16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Chuyển văn bản thành giọng nói</h1>
+  <p class="sub">Dán văn bản tiếng Việt, chọn giọng và bấm Đọc. Văn bản dài sẽ được xử lý nền qua hàng đợi Redis.</p>
+  <div class="card">
+    <label for="text">Văn bản</label>
+    <textarea id="text">Xin chào! Đây là bản thử nghiệm API chuyển văn bản tiếng Việt thành giọng nói.</textarea>
+    <div class="count" id="count"></div>
+    <div class="grid">
+      <div><label for="voice">Giọng đọc</label><select id="voice"></select></div>
+      <div><label>Tốc độ <span class="val" id="speedV"></span></label><input id="speed" type="range" min="0.5" max="2" step="0.05" value="1"></div>
+      <div><label>Cao độ <span class="val" id="pitchV"></span></label><input id="pitch" type="range" min="-50" max="50" step="1" value="0"></div>
+      <div><label>Âm lượng <span class="val" id="volumeV"></span></label><input id="volume" type="range" min="-50" max="50" step="1" value="0"></div>
+    </div>
+    <button id="go">Đọc</button>
+    <div id="status"></div>
+    <progress id="prog" max="100" value="0"></progress>
+    <audio id="player" controls></audio>
+    <a class="dl" id="dl" download="speech.mp3">Tải file MP3</a>
+  </div>
+  <footer>Tài liệu API: <a href="/docs">/docs</a></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SYNC_MAX = 3000;
+const fmt = { speed: v => `${(+v).toFixed(2)}x`, pitch: v => `${v > 0 ? "+" : ""}${v} Hz`, volume: v => `${v > 0 ? "+" : ""}${v}%` };
+for (const k of Object.keys(fmt)) { const upd = () => $(k + "V").textContent = fmt[k]($(k).value); $(k).oninput = upd; upd(); }
+const updCount = () => { const n = $("text").value.trim().length; $("count").textContent = `${n.toLocaleString("vi-VN")} ký tự` + (n > SYNC_MAX ? " · sẽ xử lý nền" : ""); };
+$("text").oninput = updCount; updCount();
+
+fetch("/voices").then(r => r.json()).then(vs => {
+  const groups = { vietnamese: "Giọng Việt chuẩn", multilingual: "Đa ngôn ngữ (hơi lơ lớ)" };
+  for (const [type, label] of Object.entries(groups)) {
+    const g = document.createElement("optgroup"); g.label = label;
+    vs.filter(v => v.type === type).forEach(v => g.append(new Option(`${v.description} (${v.id.split("-").slice(2).join("-").replace("Neural","")})`, v.id)));
+    $("voice").append(g);
+  }
+});
+
+function setStatus(msg, err = false) { $("status").textContent = msg; $("status").className = err ? "err" : ""; }
+function showAudio(url) { $("player").src = url; $("player").style.display = "block"; $("dl").href = url; $("dl").style.display = "inline-block"; }
+async function errText(r) { try { const j = await r.json(); return Array.isArray(j.detail) ? j.detail.map(d => d.msg).join("; ") : j.detail; } catch { return r.statusText; } }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+$("go").onclick = async () => {
+  const body = { text: $("text").value, voice: $("voice").value, speed: +$("speed").value, pitch: +$("pitch").value, volume: +$("volume").value };
+  $("go").disabled = true; $("player").style.display = "none"; $("dl").style.display = "none"; $("prog").style.display = "none";
+  try {
+    if (body.text.trim().length <= SYNC_MAX) {
+      setStatus("Đang tạo âm thanh...");
+      const r = await fetch("/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(await errText(r));
+      showAudio(URL.createObjectURL(await r.blob()));
+      setStatus(r.headers.get("X-Cache") === "HIT" ? "Xong (lấy từ cache Redis)." : "Xong.");
+    } else {
+      const r = await fetch("/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(await errText(r));
+      let job = await r.json();
+      $("prog").style.display = "block";
+      while (job.status === "queued" || job.status === "processing") {
+        $("prog").value = job.progress;
+        setStatus(job.status === "queued" ? `Đang chờ trong hàng đợi${job.queue_position ? ` (vị trí ${job.queue_position})` : ""}...` : `Đang đọc đoạn ${job.chunks_done}/${job.chunks_total} (${job.progress}%)...`);
+        await sleep(1500);
+        job = await (await fetch(`/jobs/${job.job_id}`)).json();
+      }
+      if (job.status !== "done") throw new Error(job.error || "Job thất bại");
+      $("prog").value = 100;
+      showAudio(job.audio_url);
+      setStatus(`Xong ${job.chunks_total} đoạn.`);
+    }
+  } catch (e) { setStatus("Lỗi: " + e.message, true); }
+  finally { $("go").disabled = false; }
+};
+</script>
+</body>
+</html>

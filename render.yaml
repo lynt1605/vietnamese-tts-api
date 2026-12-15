@@ -1,0 +1,27 @@
+# Render Blueprint: deploy miễn phí API + Redis (Render Key Value)
+services:
+  - type: web
+    name: tts-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tts-redis
+          property: connectionString
+      - key: RUN_WORKER_IN_API  # gói free không có background worker riêng
+        value: "true"
+      - key: WORKER_CONCURRENCY
+        value: "2"
+      - key: AUDIO_DIR
+        value: /tmp/audio
+      - key: CACHE_TTL_SECONDS
+        value: "86400"
+
+  - type: keyvalue
+    name: tts-redis
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []  # chỉ cho dịch vụ trong Render truy cập
